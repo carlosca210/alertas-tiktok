@@ -52,9 +52,12 @@
     const ctx = canvas.getContext('2d');
     const badge = document.getElementById('badge');
 
-    // Canvas offscreen de baja resolución para escalar con imageSmoothingEnabled = false
-    const lowResCanvas = document.createElement('canvas');
-    const lowCtx = lowResCanvas.getContext('2d');
+    // Dos capas offscreen: macrobloques (bitrate) + micro-compresión (144p)
+    const macroCanvas = document.createElement('canvas');
+    const macroCtx = macroCanvas.getContext('2d');
+
+    const microCanvas = document.createElement('canvas');
+    const microCtx = microCanvas.getContext('2d');
 
     let pixelState = {
       percent: 0,
@@ -75,6 +78,47 @@
       render();
     }
 
+    function hash2D(x, y, seed) {
+      const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
+      return n - Math.floor(n);
+    }
+
+    function fillNoiseCanvas(targetCanvas, targetCtx, w, h, seed, alphaMax, tintMode) {
+      targetCanvas.width = w;
+      targetCanvas.height = h;
+      const img = targetCtx.createImageData(w, h);
+      const d = img.data;
+
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const r = hash2D(x, y, seed);
+          const g = hash2D(x, y, seed + 19.3);
+          const b = hash2D(x, y, seed + 41.7);
+
+          // Centrado alrededor de 0 para no oscurecer ni quemar la imagen
+          const v = (r - 0.5) * 2;
+          const mag = Math.min(1, Math.abs(v) * 1.35);
+
+          if (tintMode === 'macro') {
+            // Bloques de compresión con leve tinte RGB (como artefactos de video)
+            d[i] = r > 0.5 ? 235 : 45;
+            d[i + 1] = g > 0.5 ? 235 : 45;
+            d[i + 2] = b > 0.5 ? 245 : 55;
+            d[i + 3] = Math.round(mag * alphaMax * 255);
+          } else {
+            // Grano fino de baja resolución sin oscurecer
+            const lum = v >= 0 ? 255 : 120;
+            d[i] = lum;
+            d[i + 1] = lum;
+            d[i + 2] = lum;
+            d[i + 3] = Math.round(mag * alphaMax * 255);
+          }
+        }
+      }
+      targetCtx.putImageData(img, 0, 0);
+    }
+
     function render() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const p = Math.max(0, Math.min(100, Number(pixelState.percent) || 0));
@@ -84,45 +128,37 @@
         return;
       }
 
-      // Escala de baja resolución: de 160px de ancho (100%) a 960px (casi nítido)
       const ratio = canvas.height / Math.max(1, canvas.width);
-      const targetW = Math.max(96, Math.round(960 - (p / 100) * 800));
-      const targetH = Math.max(54, Math.round(targetW * ratio));
+      const t = (Number(pixelState.remainingSeconds) || 0) * 0.35 + p * 1.7;
 
-      lowResCanvas.width = targetW;
-      lowResCanvas.height = targetH;
+      // 1. Macrobloques (más grandes al subir %)
+      const macroW = Math.max(24, Math.round(140 - (p / 100) * 116));
+      const macroH = Math.max(14, Math.round(macroW * ratio));
+      const macroAlpha = (p / 100) * 0.28; // sin oscurecer el juego
+      fillNoiseCanvas(macroCanvas, macroCtx, macroW, macroH, t, macroAlpha, 'macro');
 
-      const img = lowCtx.createImageData(targetW, targetH);
-      const data = img.data;
-      const t = (Number(pixelState.remainingSeconds) || 0) * 17 + p * 31;
-
-      // Ruido/compresión suave tipo macrobloques (sin rejilla negra marcada)
-      const strength = (p / 100) * 0.42;
-      for (let i = 0; i < data.length; i += 4) {
-        const pxIndex = i / 4;
-        const x = pxIndex % targetW;
-        const y = Math.floor(pxIndex / targetW);
-        const hash = Math.sin(x * 12.9898 + y * 78.233 + t) * 43758.5453;
-        const rnd = hash - Math.floor(hash);
-        const centered = (rnd - 0.5) * 2; // -1..1
-
-        data[i] = centered > 0 ? 255 : 0;
-        data[i + 1] = centered > 0 ? 255 : 0;
-        data[i + 2] = centered > 0 ? 255 : 0;
-        data[i + 3] = Math.round(Math.abs(centered) * strength * 255);
-      }
-      lowCtx.putImageData(img, 0, 0);
+      // 2. Compresión fina (sensación de 144p / bitrate bajo)
+      const microW = Math.max(80, Math.round(420 - (p / 100) * 340));
+      const microH = Math.max(45, Math.round(microW * ratio));
+      const microAlpha = (p / 100) * 0.16;
+      fillNoiseCanvas(microCanvas, microCtx, microW, microH, t + 99, microAlpha, 'micro');
 
       ctx.save();
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(lowResCanvas, 0, 0, canvas.width, canvas.height);
 
-      // Ligero velo de compresión al subir mucho el porcentaje
-      if (p > 40) {
-        const veilAlpha = ((p - 40) / 60) * 0.25;
-        ctx.fillStyle = `rgba(10, 12, 18, ${veilAlpha})`;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // Pequeño desplazamiento de bloques para simular pérdida de keyframes
+      const jitterX = p > 25 ? Math.round((hash2D(p, t, 3) - 0.5) * (p / 100) * 18) : 0;
+      ctx.drawImage(macroCanvas, jitterX, 0, canvas.width, canvas.height);
+      ctx.drawImage(microCanvas, 0, 0, canvas.width, canvas.height);
+
+      // Líneas horizontales ultra suaves (apenas perceptibles)
+      if (p > 15) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${(p / 100) * 0.035})`;
+        for (let y = 0; y < canvas.height; y += 6) {
+          ctx.fillRect(0, y, canvas.width, 1);
+        }
       }
+
       ctx.restore();
 
       const timeLabel = pixelState.durationEnabled
