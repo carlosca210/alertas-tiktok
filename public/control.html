@@ -154,6 +154,7 @@
                 <button class="btn-screen" onclick="abrirPantalla('screen2')">Screen 2</button>
                 <button class="btn-screen" onclick="abrirPantalla('screen3')">Screen 3</button>
                 <button class="btn-screen" onclick="abrirPantalla('screen4')">Screen 4</button>
+                <button class="btn-screen" onclick="abrirPantalla('pixel')">Screen Pixel</button>
             </div>
             
             <div class="connection-box">
@@ -162,6 +163,47 @@
                 <button class="btn-danger" onclick="detenerAlertas()">Limpiar Cola</button>
             </div>
         </div>
+
+        <section id="pixelPanel" style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:18px;margin-bottom:20px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+                <div>
+                    <h3 style="margin:0;">Efecto Pixelado (/?screen=pixel)</h3>
+                    <small style="color:#aaa;">Regla simétrica: 1% = <span id="pxSecLabel">10</span>s al subir y al bajar</small>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button class="btn-test" style="width:auto;" onclick="abrirPantalla('pixel')">Abrir Pixel</button>
+                    <button class="btn-test" style="width:auto;" onclick="copiarUrlPixel()">Copiar URL</button>
+                </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:14px;">
+                <div>Porcentaje: <strong id="pxPercent">0%</strong></div>
+                <div>Tiempo restante: <strong id="pxTimer">00:00</strong></div>
+                <label class="checkbox-group" style="padding:6px 10px;">
+                    <input type="checkbox" id="pxDurationToggle" checked onchange="guardarConfigPixel()">
+                    <span>Duración por tiempo</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#ccc;">
+                    Seg/1%:
+                    <input type="number" id="pxSecPerPercent" value="10" min="1" max="120" style="width:68px;" onchange="guardarConfigPixel()">
+                </label>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+                <button class="btn-test" style="width:auto;" onclick="ajustarPixel(1)">+1%</button>
+                <button class="btn-test" style="width:auto;" onclick="ajustarPixel(5)">+5%</button>
+                <button class="btn-test" style="width:auto;" onclick="ajustarPixel(-1)">-1%</button>
+                <button class="btn-test" style="width:auto;" onclick="ajustarPixel(-5)">-5%</button>
+                <button class="btn-danger" onclick="resetPixel()">Reset 0%</button>
+            </div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                <input type="text" id="pxGiftName" placeholder="Regalo (ej. White Rose)">
+                <input type="number" id="pxGiftDelta" placeholder="% (+ sube / - baja)" step="1" style="width:170px;">
+                <button class="btn-primary" onclick="guardarReglaPixel()">Guardar regla</button>
+            </div>
+            <div id="pxRulesList" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
+        </section>
 
         <h3>Recompensas y Pantallas</h3>
 
@@ -388,6 +430,78 @@
                 el.innerText = `Estado: ${data.msg}`;
                 el.style.color = data.color === 'green' ? '#4CAF50' : '#ff5252';
             }
+        });
+
+        let pixelRules = {};
+
+        function fmtSec(total) {
+            const s = Math.max(0, Math.floor(Number(total) || 0));
+            return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+        }
+
+        function copiarUrlPixel() {
+            const url = `${window.location.origin}/?screen=pixel`;
+            navigator.clipboard?.writeText(url);
+        }
+
+        function ajustarPixel(delta) {
+            socket.emit('pixel-adjust', { delta, token: userToken });
+        }
+
+        function resetPixel() {
+            socket.emit('pixel-reset', { token: userToken });
+        }
+
+        function renderReglasPixel() {
+            const box = document.getElementById('pxRulesList');
+            if (!box) return;
+            box.innerHTML = '';
+
+            Object.entries(pixelRules).forEach(([gift, delta]) => {
+                const chip = document.createElement('span');
+                chip.style.cssText = 'background:#2a2a2a;border:1px solid #444;padding:6px 10px;border-radius:6px;font-size:13px;display:inline-flex;align-items:center;gap:8px;';
+                chip.innerHTML = `<strong>${gift}</strong>: ${delta > 0 ? '+' : ''}${delta}% <button type="button" style="padding:2px 6px;background:#ff3333;color:#fff;" onclick="eliminarReglaPixel('${gift.replace(/'/g, "\\'")}')">×</button>`;
+                box.appendChild(chip);
+            });
+        }
+
+        function guardarReglaPixel() {
+            const name = document.getElementById('pxGiftName').value.trim();
+            const delta = Number(document.getElementById('pxGiftDelta').value);
+            if (!name || !Number.isFinite(delta) || delta === 0) return;
+
+            pixelRules[name] = delta;
+            guardarConfigPixel();
+            document.getElementById('pxGiftName').value = '';
+            document.getElementById('pxGiftDelta').value = '';
+        }
+
+        function eliminarReglaPixel(name) {
+            delete pixelRules[name];
+            guardarConfigPixel();
+        }
+
+        function guardarConfigPixel() {
+            const durationEnabled = document.getElementById('pxDurationToggle').checked;
+            const secondsPerPercent = Number(document.getElementById('pxSecPerPercent').value) || 10;
+            socket.emit('pixel-config', {
+                token: userToken,
+                durationEnabled,
+                secondsPerPercent,
+                rules: pixelRules
+            });
+        }
+
+        socket.on('pixel-state', (state) => {
+            pixelRules = state.rules || {};
+            document.getElementById('pxPercent').textContent = `${state.percent ?? 0}%`;
+            document.getElementById('pxTimer').textContent = state.durationEnabled
+                ? fmtSec(state.remainingSeconds)
+                : '∞ (Sin límite)';
+            document.getElementById('pxDurationToggle').checked = Boolean(state.durationEnabled);
+            document.getElementById('pxSecPerPercent').value = state.secondsPerPercent ?? 10;
+            document.getElementById('pxSecLabel').textContent = state.secondsPerPercent ?? 10;
+            renderReglasPixel();
         });
     </script>
 </body>

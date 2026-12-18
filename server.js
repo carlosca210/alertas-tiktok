@@ -1,6 +1,7 @@
 const express = require('express');
 const http = require('http');
 const path = require('path');
+const fs = require('fs');
 const { Server } = require('socket.io');
 const { WebcastPushConnection } = require('tiktok-live-connector');
 
@@ -30,6 +31,9 @@ app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 
 // Ruta pública principal (Alertas para OBS)
 app.get('/', (req, res) => {
+    if (req.query.screen === 'pixel') {
+        return res.sendFile(path.join(__dirname, 'public', 'pixel.html'));
+    }
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
 
@@ -87,6 +91,99 @@ let dynamicLibrary = {
     "alert_20": { giftName: "Corgi", archivo: "https://res.cloudinary.com/uflbmdxy/video/upload/v1792901648/corgi.webm", volumen: 0.25, duracion: 16, screen: "screen3", activo:true }
 };
 
+const PIXEL_CONFIG_PATH = path.join(__dirname, 'pixel-config.json');
+
+let pixelState = {
+    percent: 0,
+    remainingSeconds: 0,
+    durationEnabled: true,
+    secondsPerPercent: 10,
+    rules: {
+        "White Rose": 1,
+        "Finger Heart": 5,
+        "Doughnut": 10,
+        "Ice Cream Cone": -5
+    }
+};
+
+function clamp(val, min, max) {
+    return Math.max(min, Math.min(max, val));
+}
+
+function loadPixelState() {
+    try {
+        if (fs.existsSync(PIXEL_CONFIG_PATH)) {
+            const parsed = JSON.parse(fs.readFileSync(PIXEL_CONFIG_PATH, 'utf8'));
+            pixelState = {
+                ...pixelState,
+                ...parsed,
+                percent: clamp(Number(parsed.percent) || 0, 0, 100),
+                remainingSeconds: Math.max(0, Number(parsed.remainingSeconds) || 0),
+                secondsPerPercent: clamp(Number(parsed.secondsPerPercent) || 10, 1, 120),
+                rules: parsed.rules && typeof parsed.rules === 'object' ? parsed.rules : pixelState.rules
+            };
+        }
+    } catch (err) {
+        console.error('Error cargando pixel-config.json:', err.message);
+    }
+}
+
+function savePixelState() {
+    try {
+        fs.writeFileSync(PIXEL_CONFIG_PATH, JSON.stringify(pixelState, null, 2));
+    } catch (err) {
+        console.error('Error guardando pixel-config.json:', err.message);
+    }
+}
+
+function emitPixelState() {
+    io.emit('pixel-state', {
+        percent: pixelState.percent,
+        remainingSeconds: pixelState.remainingSeconds,
+        durationEnabled: pixelState.durationEnabled,
+        secondsPerPercent: pixelState.secondsPerPercent,
+        rules: pixelState.rules
+    });
+}
+
+function applyPixelDelta(deltaPercent) {
+    const delta = Number(deltaPercent);
+    if (!Number.isFinite(delta) || delta === 0) return;
+
+    pixelState.percent = clamp(pixelState.percent + delta, 0, 100);
+
+    if (pixelState.durationEnabled) {
+        const timeDelta = delta * pixelState.secondsPerPercent;
+        pixelState.remainingSeconds = Math.max(0, pixelState.remainingSeconds + timeDelta);
+
+        if (pixelState.percent === 0 || pixelState.remainingSeconds === 0) {
+            pixelState.percent = 0;
+            pixelState.remainingSeconds = 0;
+        }
+    } else if (pixelState.percent === 0) {
+        pixelState.remainingSeconds = 0;
+    }
+
+    savePixelState();
+    emitPixelState();
+}
+
+loadPixelState();
+
+setInterval(() => {
+    if (!pixelState.durationEnabled) return;
+    if (pixelState.percent <= 0 && pixelState.remainingSeconds <= 0) return;
+
+    if (pixelState.remainingSeconds > 0) {
+        pixelState.remainingSeconds = Math.max(0, pixelState.remainingSeconds - 1);
+        if (pixelState.remainingSeconds === 0) {
+            pixelState.percent = 0;
+            savePixelState();
+        }
+        emitPixelState();
+    }
+}, 1000);
+
 let tiktokConn;
 
 // Control de eventos de regalos procesados para prevenir duplicados de red
@@ -98,6 +195,53 @@ io.on('connection', (socket) => {
 
     // 1. Enviar la configuración actual al cliente recién conectado
     socket.emit('update-library', dynamicLibrary);
+
+    emitPixelState();
+
+    socket.on('pixel-adjust', (data = {}) => {
+        if (!validarToken(data.token)) return;
+        applyPixelDelta(Number(data.delta) || 0);
+    });
+
+    socket.on('pixel-reset', (data = {}) => {
+        if (!validarToken(data.token)) return;
+        pixelState.percent = 0;
+        pixelState.remainingSeconds = 0;
+        savePixelState();
+        emitPixelState();
+    });
+
+    socket.on('pixel-config', (data = {}) => {
+        if (!validarToken(data.token)) return;
+
+        if (typeof data.durationEnabled === 'boolean') {
+            pixelState.durationEnabled = data.durationEnabled;
+            if (!pixelState.durationEnabled) {
+                pixelState.remainingSeconds = 0;
+            } else if (pixelState.percent > 0 && pixelState.remainingSeconds === 0) {
+                pixelState.remainingSeconds = pixelState.percent * pixelState.secondsPerPercent;
+            }
+        }
+
+        if (data.secondsPerPercent !== undefined) {
+            pixelState.secondsPerPercent = clamp(Number(data.secondsPerPercent) || 10, 1, 120);
+        }
+
+        if (data.rules && typeof data.rules === 'object') {
+            const cleanRules = {};
+            for (const [gift, val] of Object.entries(data.rules)) {
+                const name = String(gift || '').trim();
+                const num = Number(val);
+                if (name && Number.isFinite(num) && num !== 0) {
+                    cleanRules[name] = clamp(num, -100, 100);
+                }
+            }
+            pixelState.rules = cleanRules;
+        }
+
+        savePixelState();
+        emitPixelState();
+    });
 
     // 2. Guardar cambios emitidos desde control.html
     socket.on('save-library', (data) => {
@@ -159,6 +303,12 @@ io.on('connection', (socket) => {
             }
 
             console.log(`🎁 REGALO RECIBIDO: "${data.giftName}" x${cantidad} por ${data.uniqueId}`);
+
+            if (data.giftName && Object.prototype.hasOwnProperty.call(pixelState.rules, data.giftName)) {
+                const totalDelta = Number(pixelState.rules[data.giftName]) * cantidad;
+                console.log(`🟦 Pixelado por "${data.giftName}" x${cantidad}: ${totalDelta > 0 ? '+' : ''}${totalDelta}%`);
+                applyPixelDelta(totalDelta);
+            }
 
             // 4. Disparar alertas asociadas a todas las tarjetas que tengan este regalo
             Object.keys(dynamicLibrary).forEach(alertId => {
