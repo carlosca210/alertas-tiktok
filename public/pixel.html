@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pantalla Pixel - Alertas RichixDev</title>
+  <title>Pantalla Desenfoque - Alertas RichixDev</title>
   <style>
     html, body {
       margin: 0;
@@ -14,12 +14,19 @@
       background: transparent;
       font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
     }
-    canvas {
-      display: block;
+
+    #blurLayer {
+      position: fixed;
+      inset: 0;
       width: 100%;
       height: 100%;
-      image-rendering: pixelated;
+      pointer-events: none;
+      background: rgba(255, 255, 255, 0);
+      backdrop-filter: blur(0px);
+      -webkit-backdrop-filter: blur(0px);
+      transition: background 0.35s ease, backdrop-filter 0.35s ease, -webkit-backdrop-filter 0.35s ease;
     }
+
     .badge {
       position: fixed;
       top: 18px;
@@ -36,28 +43,21 @@
       transition: opacity 0.25s ease;
       z-index: 2;
     }
+
     .badge.visible {
       opacity: 1;
     }
   </style>
 </head>
 <body>
-  <canvas id="pixelCanvas"></canvas>
-  <div id="badge" class="badge">PIXEL 0%</div>
+  <div id="blurLayer"></div>
+  <div id="badge" class="badge">CALIDAD 100%</div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
     const socket = io();
-    const canvas = document.getElementById('pixelCanvas');
-    const ctx = canvas.getContext('2d');
+    const blurLayer = document.getElementById('blurLayer');
     const badge = document.getElementById('badge');
-
-    // Dos capas offscreen: macrobloques (bitrate) + micro-compresión (144p)
-    const macroCanvas = document.createElement('canvas');
-    const macroCtx = macroCanvas.getContext('2d');
-
-    const microCanvas = document.createElement('canvas');
-    const microCtx = microCanvas.getContext('2d');
 
     let pixelState = {
       percent: 0,
@@ -72,107 +72,33 @@
       return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
     }
 
-    function resize() {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
-      render();
-    }
-
-    function hash2D(x, y, seed) {
-      const n = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
-      return n - Math.floor(n);
-    }
-
-    function fillNoiseCanvas(targetCanvas, targetCtx, w, h, seed, alphaMax, tintMode) {
-      targetCanvas.width = w;
-      targetCanvas.height = h;
-      const img = targetCtx.createImageData(w, h);
-      const d = img.data;
-
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4;
-          const r = hash2D(x, y, seed);
-          const g = hash2D(x, y, seed + 19.3);
-          const b = hash2D(x, y, seed + 41.7);
-
-          // Centrado alrededor de 0 para no oscurecer ni quemar la imagen
-          const v = (r - 0.5) * 2;
-          const mag = Math.min(1, Math.abs(v) * 1.35);
-
-          if (tintMode === 'macro') {
-            // Bloques de compresión con leve tinte RGB (como artefactos de video)
-            d[i] = r > 0.5 ? 235 : 45;
-            d[i + 1] = g > 0.5 ? 235 : 45;
-            d[i + 2] = b > 0.5 ? 245 : 55;
-            d[i + 3] = Math.round(mag * alphaMax * 255);
-          } else {
-            // Grano fino de baja resolución sin oscurecer
-            const lum = v >= 0 ? 255 : 120;
-            d[i] = lum;
-            d[i + 1] = lum;
-            d[i + 2] = lum;
-            d[i + 3] = Math.round(mag * alphaMax * 255);
-          }
-        }
-      }
-      targetCtx.putImageData(img, 0, 0);
-    }
-
     function render() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        const p = Math.max(0, Math.min(100, Number(pixelState.percent) || 0));
+      const p = Math.max(0, Math.min(100, Number(pixelState.percent) || 0));
 
-        if (p <= 0) {
-            badge.classList.remove('visible');
-            return;
-        }
+      if (p <= 0) {
+        blurLayer.style.backdropFilter = 'blur(0px)';
+        blurLayer.style.webkitBackdropFilter = 'blur(0px)';
+        blurLayer.style.background = 'rgba(255, 255, 255, 0)';
+        badge.classList.remove('visible');
+        return;
+      }
 
-        const ratio = canvas.height / Math.max(1, canvas.width);
-        const t = (Number(pixelState.remainingSeconds) || 0) * 0.45 + p * 2.1;
-        const k = Math.pow(p / 100, 1.55); // escala agresiva cerca del 100%
+      // Escala progresiva: a 100% se vuelve bastante denso y difícil de ver
+      const k = Math.pow(p / 100, 1.25);
+      const blurPx = (k * 28).toFixed(1);
+      // Velo tipo cristal empañado neutro (evita oscurecer el juego a negro)
+      const frostAlpha = (k * 0.72).toFixed(2);
 
-        // 1. Macrobloques pesados al final (dificulta distinguir formas)
-        const macroW = Math.max(12, Math.round(160 - k * 148));
-        const macroH = Math.max(8, Math.round(macroW * ratio));
-        const macroAlpha = Math.min(0.62, k * 0.62);
-        fillNoiseCanvas(macroCanvas, macroCtx, macroW, macroH, t, macroAlpha, 'macro');
+      blurLayer.style.backdropFilter = `blur(${blurPx}px)`;
+      blurLayer.style.webkitBackdropFilter = `blur(${blurPx}px)`;
+      blurLayer.style.background = `rgba(220, 228, 240, ${frostAlpha})`;
 
-        // 2. Ruido de compresión denso
-        const microW = Math.max(48, Math.round(440 - k * 392));
-        const microH = Math.max(28, Math.round(microW * ratio));
-        const microAlpha = Math.min(0.38, k * 0.38);
-        fillNoiseCanvas(microCanvas, microCtx, microW, microH, t + 99, microAlpha, 'micro');
-
-        ctx.save();
-        ctx.imageSmoothingEnabled = false;
-
-        const jitterX = p > 20 ? Math.round((hash2D(p, t, 3) - 0.5) * k * 36) : 0;
-        ctx.drawImage(macroCanvas, jitterX, 0, canvas.width, canvas.height);
-        ctx.drawImage(microCanvas, 0, 0, canvas.width, canvas.height);
-
-        // Franjas de desgarro/compresión en tramos altos (rompe lectura sin negro sólido)
-        if (p >= 55) {
-          const slices = Math.round(((p - 55) / 45) * 18);
-          for (let i = 0; i < slices; i++) {
-            const sy = Math.floor(hash2D(i, t, 7) * canvas.height);
-            const sh = Math.max(6, Math.round(hash2D(i, t, 11) * 34 * k));
-            const shift = Math.round((hash2D(i, t, 13) - 0.5) * 90 * k);
-            ctx.drawImage(canvas, 0, sy, canvas.width, sh, shift, sy, canvas.width, sh);
-          }
-        }
-
-        ctx.restore();
-
-        const timeLabel = pixelState.durationEnabled
-            ? ` · ${formatTime(pixelState.remainingSeconds)}`
-            : ' · ∞';
-        badge.textContent = `PIXEL ${p}%${timeLabel}`;
-        badge.classList.add('visible');
+      const timeLabel = pixelState.durationEnabled
+        ? ` · ${formatTime(pixelState.remainingSeconds)}`
+        : ' · ∞';
+      badge.textContent = `BORROSO ${p}%${timeLabel}`;
+      badge.classList.add('visible');
     }
-
-    window.addEventListener('resize', resize);
-    resize();
 
     socket.on('pixel-state', (nextState) => {
       pixelState = { ...pixelState, ...nextState };
