@@ -120,52 +120,55 @@
     }
 
     function render() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const p = Math.max(0, Math.min(100, Number(pixelState.percent) || 0));
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        const p = Math.max(0, Math.min(100, Number(pixelState.percent) || 0));
 
-      if (p <= 0) {
-        badge.classList.remove('visible');
-        return;
-      }
-
-      const ratio = canvas.height / Math.max(1, canvas.width);
-      const t = (Number(pixelState.remainingSeconds) || 0) * 0.35 + p * 1.7;
-
-      // 1. Macrobloques (más grandes al subir %)
-      const macroW = Math.max(24, Math.round(140 - (p / 100) * 116));
-      const macroH = Math.max(14, Math.round(macroW * ratio));
-      const macroAlpha = (p / 100) * 0.28; // sin oscurecer el juego
-      fillNoiseCanvas(macroCanvas, macroCtx, macroW, macroH, t, macroAlpha, 'macro');
-
-      // 2. Compresión fina (sensación de 144p / bitrate bajo)
-      const microW = Math.max(80, Math.round(420 - (p / 100) * 340));
-      const microH = Math.max(45, Math.round(microW * ratio));
-      const microAlpha = (p / 100) * 0.16;
-      fillNoiseCanvas(microCanvas, microCtx, microW, microH, t + 99, microAlpha, 'micro');
-
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-
-      // Pequeño desplazamiento de bloques para simular pérdida de keyframes
-      const jitterX = p > 25 ? Math.round((hash2D(p, t, 3) - 0.5) * (p / 100) * 18) : 0;
-      ctx.drawImage(macroCanvas, jitterX, 0, canvas.width, canvas.height);
-      ctx.drawImage(microCanvas, 0, 0, canvas.width, canvas.height);
-
-      // Líneas horizontales ultra suaves (apenas perceptibles)
-      if (p > 15) {
-        ctx.fillStyle = `rgba(255, 255, 255, ${(p / 100) * 0.035})`;
-        for (let y = 0; y < canvas.height; y += 6) {
-          ctx.fillRect(0, y, canvas.width, 1);
+        if (p <= 0) {
+            badge.classList.remove('visible');
+            return;
         }
-      }
 
-      ctx.restore();
+        const ratio = canvas.height / Math.max(1, canvas.width);
+        const t = (Number(pixelState.remainingSeconds) || 0) * 0.45 + p * 2.1;
+        const k = Math.pow(p / 100, 1.55); // escala agresiva cerca del 100%
 
-      const timeLabel = pixelState.durationEnabled
-        ? ` · ${formatTime(pixelState.remainingSeconds)}`
-        : ' · ∞';
-      badge.textContent = `PIXEL ${p}%${timeLabel}`;
-      badge.classList.add('visible');
+        // 1. Macrobloques pesados al final (dificulta distinguir formas)
+        const macroW = Math.max(12, Math.round(160 - k * 148));
+        const macroH = Math.max(8, Math.round(macroW * ratio));
+        const macroAlpha = Math.min(0.62, k * 0.62);
+        fillNoiseCanvas(macroCanvas, macroCtx, macroW, macroH, t, macroAlpha, 'macro');
+
+        // 2. Ruido de compresión denso
+        const microW = Math.max(48, Math.round(440 - k * 392));
+        const microH = Math.max(28, Math.round(microW * ratio));
+        const microAlpha = Math.min(0.38, k * 0.38);
+        fillNoiseCanvas(microCanvas, microCtx, microW, microH, t + 99, microAlpha, 'micro');
+
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+
+        const jitterX = p > 20 ? Math.round((hash2D(p, t, 3) - 0.5) * k * 36) : 0;
+        ctx.drawImage(macroCanvas, jitterX, 0, canvas.width, canvas.height);
+        ctx.drawImage(microCanvas, 0, 0, canvas.width, canvas.height);
+
+        // Franjas de desgarro/compresión en tramos altos (rompe lectura sin negro sólido)
+        if (p >= 55) {
+          const slices = Math.round(((p - 55) / 45) * 18);
+          for (let i = 0; i < slices; i++) {
+            const sy = Math.floor(hash2D(i, t, 7) * canvas.height);
+            const sh = Math.max(6, Math.round(hash2D(i, t, 11) * 34 * k));
+            const shift = Math.round((hash2D(i, t, 13) - 0.5) * 90 * k);
+            ctx.drawImage(canvas, 0, sy, canvas.width, sh, shift, sy, canvas.width, sh);
+          }
+        }
+
+        ctx.restore();
+
+        const timeLabel = pixelState.durationEnabled
+            ? ` · ${formatTime(pixelState.remainingSeconds)}`
+            : ' · ∞';
+        badge.textContent = `PIXEL ${p}%${timeLabel}`;
+        badge.classList.add('visible');
     }
 
     window.addEventListener('resize', resize);
