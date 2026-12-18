@@ -21,3 +21,5 @@ logs
 # Editor / IDE (Opcional pero recomendado)
 .vscode/
 .idea/
+
+pixel-config.json

@@ -146,22 +146,62 @@ function emitPixelState() {
     });
 }
 
+function getPixelCapSeconds() {
+    return 100 * (Number(pixelState.secondsPerPercent) || 10);
+}
+
+function syncPercentWithRemaining() {
+    if (!pixelState.durationEnabled) return;
+    const capSeconds = getPixelCapSeconds();
+
+    if (pixelState.remainingSeconds <= 0) {
+        pixelState.remainingSeconds = 0;
+        pixelState.percent = 0;
+        return;
+    }
+
+    if (pixelState.remainingSeconds > capSeconds) {
+        pixelState.percent = 100;
+        return;
+    }
+
+    // De 1000s (100 * secondsPerPercent) hacia abajo, el % acompaña la caída
+    pixelState.percent = clamp(
+        Math.round((pixelState.remainingSeconds / capSeconds) * 100),
+        0,
+        100
+    );
+}
+
 function applyPixelDelta(deltaPercent) {
     const delta = Number(deltaPercent);
     if (!Number.isFinite(delta) || delta === 0) return;
 
-    pixelState.percent = clamp(pixelState.percent + delta, 0, 100);
+    if (!pixelState.durationEnabled) {
+        pixelState.percent = clamp(pixelState.percent + delta, 0, 100);
+        if (pixelState.percent === 0) pixelState.remainingSeconds = 0;
+        savePixelState();
+        emitPixelState();
+        return;
+    }
 
-    if (pixelState.durationEnabled) {
-        const timeDelta = delta * pixelState.secondsPerPercent;
-        pixelState.remainingSeconds = Math.max(0, pixelState.remainingSeconds + timeDelta);
+    const capSeconds = getPixelCapSeconds();
+    const timeDelta = delta * pixelState.secondsPerPercent;
+    pixelState.remainingSeconds = Math.max(0, pixelState.remainingSeconds + timeDelta);
 
-        if (pixelState.percent === 0 || pixelState.remainingSeconds === 0) {
-            pixelState.percent = 0;
-            pixelState.remainingSeconds = 0;
+    if (delta > 0) {
+        // Sube porcentaje hasta 100% y acumula segundos (incluso > 1000s)
+        pixelState.percent = clamp(pixelState.percent + delta, 0, 100);
+        if (pixelState.remainingSeconds > capSeconds) {
+            pixelState.percent = 100;
         }
-    } else if (pixelState.percent === 0) {
-        pixelState.remainingSeconds = 0;
+    } else {
+        // Regalo que reduce: si sigue > 1000s queda en 100%; si <= 1000s se acopla al tiempo
+        syncPercentWithRemaining();
+    }
+
+    if (pixelState.remainingSeconds === 0) {
+        pixelState.percent = 0;
     }
 
     savePixelState();
@@ -176,8 +216,8 @@ setInterval(() => {
 
     if (pixelState.remainingSeconds > 0) {
         pixelState.remainingSeconds = Math.max(0, pixelState.remainingSeconds - 1);
+        syncPercentWithRemaining();
         if (pixelState.remainingSeconds === 0) {
-            pixelState.percent = 0;
             savePixelState();
         }
         emitPixelState();

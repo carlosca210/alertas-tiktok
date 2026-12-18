@@ -8,33 +8,39 @@
     html, body {
       margin: 0;
       padding: 0;
-      width: 100vw;
-      height: 100vh;
+      width: 1920px;
+      height: 1080px;
       overflow: hidden;
       background: transparent;
       font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
     }
     canvas {
       display: block;
-      width: 100%;
-      height: 100%;
+      width: 1920px;
+      height: 1080px;
       image-rendering: pixelated;
+      position: relative;
+      z-index: 1;
     }
     .badge {
       position: fixed;
-      top: 18px;
-      right: 18px;
-      padding: 8px 14px;
-      border-radius: 10px;
-      background: rgba(15, 15, 20, 0.75);
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 22px;
+      border-radius: 999px;
+      background: rgba(15, 15, 20, 0.85);
       color: #fff;
-      font-size: 15px;
-      font-weight: 700;
-      letter-spacing: 0.4px;
-      border: 1px solid rgba(255, 255, 255, 0.18);
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
       opacity: 0;
-      transition: opacity 0.25s ease;
-      z-index: 2;
+      transition: opacity 0.2s ease;
+      z-index: 3;
+      pointer-events: none;
+      white-space: nowrap;
     }
     .badge.visible {
       opacity: 1;
@@ -42,7 +48,7 @@
   </style>
 </head>
 <body>
-  <canvas id="pixelCanvas"></canvas>
+  <canvas id="pixelCanvas" width="1920" height="1080"></canvas>
   <div id="badge" class="badge">PIXEL 0%</div>
 
   <script src="/socket.io/socket.io.js"></script>
@@ -54,6 +60,17 @@
 
     const mosaicCanvas = document.createElement('canvas');
     const mosaicCtx = mosaicCanvas.getContext('2d');
+
+    const BASE_W = 1920;
+    const BASE_H = 1080;
+
+    // Por defecto 20:9 (Galaxy S21 FE 5G); usa ?ar=21_9 para probar ultrawide 21:9
+    const params = new URLSearchParams(window.location.search);
+    const aspectParam = params.get('ar');
+    const EFFECT_ASPECT = aspectParam === '21_9' ? (21 / 9) : (20 / 9);
+
+    // Espacio reservado arriba para que el pill quede fuera del efecto
+    const EFFECT_TOP_MIN = 78;
 
     let pixelState = {
       percent: 0,
@@ -69,8 +86,8 @@
     }
 
     function resize() {
-      canvas.width = window.innerWidth;
-      canvas.height = window.innerHeight;
+      canvas.width = BASE_W;
+      canvas.height = BASE_H;
       render();
     }
 
@@ -89,7 +106,7 @@
         for (let x = 0; x < w; x++) {
           const i = (y * w + x) * 4;
           const base = hash2D(x, y, seed);
-          const delta = (base - 0.5) * 2; // -1..1
+          const delta = (base - 0.5) * 2;
 
           const rShift = hash2D(x + 1, y, seed + 5) - 0.5;
           const bShift = hash2D(x, y + 1, seed + 9) - 0.5;
@@ -106,6 +123,14 @@
       mosaicCtx.putImageData(img, 0, 0);
     }
 
+    function getEffectBox() {
+      const w = BASE_W;
+      const targetH = Math.round(w / EFFECT_ASPECT);
+      const maxH = BASE_H - EFFECT_TOP_MIN;
+      const h = Math.min(targetH, maxH);
+      return { x: 0, y: EFFECT_TOP_MIN, w, h };
+    }
+
     function render() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       const p = Math.max(0, Math.min(100, Number(pixelState.percent) || 0));
@@ -115,46 +140,53 @@
         return;
       }
 
-      const ratio = canvas.height / Math.max(1, canvas.width);
+      const box = getEffectBox();
+      const ratio = box.h / Math.max(1, box.w);
       const k = Math.pow(p / 100, 1.25);
       const seed = Math.floor((Number(pixelState.remainingSeconds) || 0) / 3) * 0.65 + p * 1.1;
 
-      // Capa 1: macrobloques grandes (rompe formas y posiciones al 100%)
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(box.x, box.y, box.w, box.h);
+      ctx.clip();
+
+      // Capa 1: macrobloques grandes
       const cols = Math.max(12, Math.round(150 - k * 138));
       const rows = Math.max(8, Math.round(cols * ratio));
       const intensity = Math.min(0.78, k * 0.78);
 
       renderMosaic(cols, rows, seed, intensity);
 
-      ctx.save();
       ctx.imageSmoothingEnabled = false;
       ctx.globalCompositeOperation = 'overlay';
-      ctx.drawImage(mosaicCanvas, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(mosaicCanvas, box.x, box.y, box.w, box.h);
 
-      // Capa 2: malla media para destruir texto, HUD y miras
+      // Capa 2: malla media
       if (p >= 25) {
         const cols2 = Math.max(26, Math.round(260 - k * 234));
         const rows2 = Math.max(16, Math.round(cols2 * ratio));
         renderMosaic(cols2, rows2, seed + 31, intensity * 0.72);
         ctx.globalCompositeOperation = 'soft-light';
-        ctx.drawImage(mosaicCanvas, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(mosaicCanvas, box.x, box.y, box.w, box.h);
       }
 
-      // Capa 3: remate de castigo en tramo alto (75% - 100%)
+      // Capa 3: remate de castigo (75% - 100%)
       if (p > 75) {
         const highK = (p - 75) / 25;
         const cols3 = Math.max(18, Math.round(48 - highK * 30));
         const rows3 = Math.max(11, Math.round(cols3 * ratio));
         renderMosaic(cols3, rows3, seed + 77, highK * 0.28);
         ctx.globalCompositeOperation = 'source-over';
-        ctx.drawImage(mosaicCanvas, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(mosaicCanvas, box.x, box.y, box.w, box.h);
       }
+
       ctx.restore();
 
       const timeLabel = pixelState.durationEnabled
-        ? ` · ${formatTime(pixelState.remainingSeconds)}`
-        : ' · ∞';
-      badge.textContent = `PIXEL ${p}%${timeLabel}`;
+        ? formatTime(pixelState.remainingSeconds)
+        : '∞';
+
+      badge.textContent = `PIXEL ${p}\% ·${timeLabel}`;
       badge.classList.add('visible');
     }
 
