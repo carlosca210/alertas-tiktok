@@ -99,10 +99,14 @@ let pixelState = {
     durationEnabled: true,
     secondsPerPercent: 10,
     rules: {
-        "White Rose": 1,
-        "Finger Heart": 5,
-        "Doughnut": 10,
-        "Ice Cream Cone": -5
+        "It's corn": 1,
+        "Heart Me": 5,
+        "BFF Necklace": 10,
+        "Capybara": 30,
+        "White Rose": -1,
+        "Finger Heart": -5,
+        "Rosa": -10,
+        "Doughnut": -30
     }
 };
 
