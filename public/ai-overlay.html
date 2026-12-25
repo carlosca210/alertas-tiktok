@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dante AI Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    #estado {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.55);
+      color: #e5e7eb;
+      font-size: 12px;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+    }
+    #estado.visible {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <div id="estado">Audio listo</div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    const estadoEl = document.getElementById('estado');
+    const colaAudio = [];
+    let reproduciendo = false;
+    let audioDesbloqueado = false;
+    let volumenActual = 0.8;
+    let audioActual = null;
+
+    function mostrarAviso(msg, ms = 2500) {
+      estadoEl.textContent = msg;
+      estadoEl.classList.add('visible');
+      clearTimeout(mostrarAviso._t);
+      mostrarAviso._t = setTimeout(() => estadoEl.classList.remove('visible'), ms);
+    }
+
+    function desbloquearAudio() {
+      if (audioDesbloqueado) return;
+      const a = new Audio();
+      a.play().catch(() => {});
+      audioDesbloqueado = true;
+      mostrarAviso('Dante conectado');
+      drain();
+    }
+
+    function hablarTextoFallback(texto, onDone) {
+      if (!('speechSynthesis' in window) || !texto) {
+        if (onDone) onDone();
+        return false;
+      }
+
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(texto);
+      utter.volume = Math.max(0, Math.min(1, volumenActual));
+
+      let terminado = false;
+      const finalizar = () => {
+        if (terminado) return;
+        terminado = true;
+        clearTimeout(safetyTimer);
+        if (onDone) onDone();
+      };
+
+      const safetyTimer = setTimeout(finalizar, Math.max(4000, texto.length * 90));
+      utter.onend = finalizar;
+      utter.onerror = finalizar;
+
+      window.speechSynthesis.speak(utter);
+      return true;
+    }
+
+    window.addEventListener('pointerdown', desbloquearAudio, { once: true });
+
+    function drain() {
+      if (reproduciendo || colaAudio.length === 0) return;
+      const item = colaAudio.shift();
+      if (!item) {
+        drain();
+        return;
+      }
+
+      if (!item.audioBase64) {
+        if (item.texto && audioDesbloqueado) {
+          reproduciendo = true;
+          hablarTextoFallback(item.texto, () => {
+            reproduciendo = false;
+            drain();
+          });
+        } else if (item.texto && !audioDesbloqueado) {
+          mostrarAviso('Haz clic en el overlay para activar audio', 4000);
+          colaAudio.unshift(item);
+        } else {
+          drain();
+        }
+        return;
+      }
+
+      reproduciendo = true;
+      const audio = new Audio(`data:${item.mime || 'audio/mpeg'};base64,${item.audioBase64}`);
+      audioActual = audio;
+
+      const finalizar = () => {
+        if (audioActual === audio) audioActual = null;
+        reproduciendo = false;
+        drain();
+      };
+
+      audio.addEventListener('ended', finalizar, { once: true });
+      audio.addEventListener('error', finalizar, { once: true });
+      audio.volume = volumenActual;
+      audio.play().catch(() => {
+        audioActual = null;
+        mostrarAviso('Haz clic en el overlay para activar audio', 4000);
+        colaAudio.unshift(item);
+        reproduciendo = false;
+      });
+    }
+
+    socket.on('ai:speak', (payload) => {
+      if (!payload || (!payload.audioBase64 && !payload.texto)) return;
+      if (colaAudio.length >= 8) colaAudio.shift();
+      colaAudio.push(payload);
+      drain();
+    });
+
+    socket.on('ai:status', (s) => {
+      if (typeof s?.volume === 'number') {
+        volumenActual = Math.max(0, Math.min(1, s.volume));
+        if (audioActual) audioActual.volume = volumenActual;
+      }
+      mostrarAviso(s && s.activo ? 'Dante activo' : 'Dante en pausa');
+    });
+
+    socket.on('ai:volume', (v) => {
+      if (typeof v?.volume === 'number') {
+        volumenActual = Math.max(0, Math.min(1, v.volume));
+        if (audioActual) audioActual.volume = volumenActual;
+      }
+    });
+  </script>
+</body>
+</html>

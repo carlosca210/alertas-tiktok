@@ -1,0 +1,51 @@
+# =====================================================================
+#  CONFIGURACIÓN DEL STREAMER DE IA (DANTE)
+#  Escribe después del signo = sin comillas. Las líneas con # son notas.
+#  Cada vez que cambies algo, reinicia el servidor de Node.js.
+# =====================================================================
+
+# ---- Inteligencia artificial ----
+# Usa variables de entorno (GEMINI_KEY / GROQ_KEY) en lugar de pegar claves aquí.
+# Modelos gratuitos en cascada (orden de prioridad):
+GEMINI_MODELOS = gemini-3.1-flash-lite, gemini-3.5-flash-lite, gemma-4-31b-it
+
+# Respaldo opcional (Groq)
+GROQ_MODELO = openai/gpt-oss-120b
+
+# ---- Voz ----
+# Voces disponibles:
+# es-MX-DaliaNeural (mujer, México)        es-MX-JorgeNeural (hombre, México)
+# es-US-PalomaNeural (mujer, Latinoamérica) es-US-AlonsoNeural (hombre, Latinoamérica)
+# es-ES-XimenaNeural (mujer, España)        es-ES-AlvaroNeural (hombre, España)
+# Velocidad: -15% más lento ... +10% más rápido.  Tono: -10Hz más grave ... +10Hz más agudo.
+VOZ = es-MX-JorgeNeural
+VELOCIDAD = +5%
+TONO = -2Hz
+
+# ---- Qué responde el personaje ----
+# Regalos: agradece por nombre sin decir el nombre del regalo.
+# Follows: bienvenida en lote a nuevos seguidores.
+# Chat: responde solo a seguidores, leyendo antes "{usuario} dice {comentario}".
+AGRADECER_FOLLOWS = si
+RESPONDER_COMENTARIOS_DE_QUIEN_REGALA = no
+RESPONDER_CHAT_SOLO_SEGUIDORES = si
+COOLDOWN_CHAT_SEG = 30
+TTL_CHAT_SEG = 20
+
+# ---- Filtros contra groserías y trolls ----
+# Si un comentario o una respuesta incluye alguna de estas palabras, se ignora.
+PALABRAS_PROHIBIDAS = pendej, puta, puto, verga, ching, mierda, culo, pinche, cabron, idiota, estúpid, sexo, droga
+# Palabras extra solo para nombres de usuario (trolls que se ponen nombres feos).
+PALABRAS_PROHIBIDAS_EN_NOMBRES = muerte, mata, matar, kill, asesin, nazi, hitler, viola, suicid, fuck, shit, bitch, porn, nopor, sexy, onlyfans
+# Nombres y apellidos normales que contienen una palabra prohibida (Vergara, Cabrera...)
+PALABRAS_PERMITIDAS_EN_NOMBRES = vergara, cabrera, diputad, computa, matamoros, disputa, reputa
+# Cómo llamará el personaje a alguien con nombre ofensivo
+NOMBRE_GENERICO = recluta
+
+# ---- Overlay de IA ----
+# Sin subtítulos ni letreros para mantener el visor limpio
+SUBTITULOS = no
+
+# ---- Solución de problemas ----
+# Ponlo en si para ver en consola los eventos entrantes y fallos de cascada.
+DEPURAR = no

@@ -205,6 +205,43 @@
             <div id="pxRulesList" style="display:flex;flex-wrap:wrap;gap:8px;"></div>
         </section>
 
+        <section id="aiPanel" style="background:#1e1e1e;border:1px solid #333;border-radius:8px;padding:18px;margin-bottom:20px;">
+            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+                <div>
+                    <h3 style="margin:0;">Asistente Dante AI</h3>
+                    <small id="aiStatusText" style="color:#aaa;">Estado: Desconocido</small>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button class="btn-test" style="width:auto;" onclick="abrirOverlayAI()">Abrir Overlay AI</button>
+                    <button class="btn-test" style="width:auto;" onclick="copiarUrlAI()">Copiar URL AI</button>
+                </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin-bottom:16px;">
+                <label class="checkbox-group" style="padding:6px 12px;">
+                    <input type="checkbox" id="aiActiveToggle" onchange="toggleAI(this.checked)">
+                    <span id="aiToggleLabel">Asistente Activo</span>
+                </label>
+
+                <div class="field-group" style="min-width:220px;">
+                    <label id="aiVolLabel">Volumen de voz (80%):</label>
+                    <input type="range" id="aiVolumeSlider" min="0" max="1" step="0.05" value="0.8" oninput="cambiarVolumenAI(this.value)">
+                </div>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+                <input type="text" id="aiTestNick" placeholder="Nombre prueba (ej: CarlosTest)" style="width:190px;">
+                <input type="text" id="aiTestComment" placeholder="Comentario prueba (ej: qué estrategia usas hoy)" style="flex:1;min-width:220px;">
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                <button class="btn-test" style="width:auto;" onclick="probarAI('chat')">Probar Chat</button>
+                <button class="btn-test" style="width:auto;" onclick="probarAI('follow')">Probar Follow</button>
+                <button class="btn-test" style="width:auto;" onclick="probarAI('gift', false)">Probar Regalo</button>
+                <button class="btn-primary" onclick="probarAI('gift', true)">Probar Regalo Grande</button>
+            </div>
+        </section>
+
         <h3>Recompensas y Pantallas</h3>
 
         <!-- GRID DE TARJETAS DINÁMICAS -->
@@ -502,6 +539,69 @@
             document.getElementById('pxSecPerPercent').value = state.secondsPerPercent ?? 10;
             document.getElementById('pxSecLabel').textContent = state.secondsPerPercent ?? 10;
             renderReglasPixel();
+        });
+
+        function abrirOverlayAI() {
+            window.open('/ai-overlay', '_blank');
+        }
+
+        function copiarUrlAI() {
+            const url = `${window.location.origin}/ai-overlay`;
+            navigator.clipboard?.writeText(url);
+        }
+
+        function toggleAI(activo) {
+            socket.emit('ai-toggle', { activo: Boolean(activo), token: userToken });
+        }
+
+        function cambiarVolumenAI(valor) {
+            const vol = Math.max(0, Math.min(1, parseFloat(valor) || 0));
+            const label = document.getElementById('aiVolLabel');
+            if (label) label.textContent = `Volumen de voz (${Math.round(vol * 100)}%):`;
+            socket.emit('ai-volume', { volume: vol, token: userToken });
+        }
+
+        function probarAI(tipo, esGrande = false) {
+            const nick = document.getElementById('aiTestNick')?.value.trim() || 'CarlosTest';
+            const comment = document.getElementById('aiTestComment')?.value.trim() || 'qué estrategia recomiendas hoy';
+            socket.emit('test-ai', {
+                token: userToken,
+                tipo,
+                uniqueId: nick.toLowerCase().replace(/\s+/g, '_'),
+                nickname: nick,
+                comment,
+                esGrande
+            });
+        }
+
+        function aplicarEstadoAI(s = {}) {
+            const activo = Boolean(s.activo);
+            const toggle = document.getElementById('aiActiveToggle');
+            const toggleLabel = document.getElementById('aiToggleLabel');
+            const statusText = document.getElementById('aiStatusText');
+
+            if (toggle) toggle.checked = activo;
+            if (toggleLabel) toggleLabel.textContent = activo ? '🟢 Asistente Activo' : '🔴 Asistente Pausado';
+            if (statusText) {
+                statusText.textContent = activo ? 'Estado: Activo (consume IA si hay eventos)' : 'Estado: Pausado (0 consumo de IA)';
+                statusText.style.color = activo ? '#4CAF50' : '#ff9800';
+            }
+
+            if (typeof s.volume === 'number') {
+                const vol = Math.max(0, Math.min(1, s.volume));
+                const slider = document.getElementById('aiVolumeSlider');
+                const label = document.getElementById('aiVolLabel');
+                if (slider) slider.value = vol;
+                if (label) label.textContent = `Volumen de voz (${Math.round(vol * 100)}%):`;
+            }
+        }
+
+        socket.on('ai:status', aplicarEstadoAI);
+
+        socket.on('ai:volume', (v) => {
+            if (typeof v?.volume === 'number') {
+                aplicarEstadoAI({ activo: document.getElementById('aiActiveToggle')?.checked, volume: v.volume });
+            }
         });
     </script>
 </body>

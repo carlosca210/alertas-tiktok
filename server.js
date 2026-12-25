@@ -60,9 +60,39 @@ app.get('/control.html', (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'control.html'));
 });
 
+app.get('/ai-overlay', (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'ai-overlay.html'));
+});
+
 const io = new Server(server, {
     cors: { origin: "*", methods: ["GET", "POST"] }
 });
+
+// implementación de asistente ia
+const { cargarConfig } = require('./services/ai/config');
+const { crearFiltro } = require('./services/ai/filter');
+const { crearLLM } = require('./services/ai/llm');
+const { crearTTS } = require('./services/ai/tts');
+const { crearColaAI } = require('./services/ai/queue');
+
+const aiConfig = cargarConfig();
+const aiFiltro = crearFiltro(aiConfig);
+const aiLLM = crearLLM(aiConfig, aiFiltro);
+const aiTTS = crearTTS(aiConfig);
+const aiCola = crearColaAI({
+    config: aiConfig,
+    filtro: aiFiltro,
+    llm: aiLLM,
+    tts: aiTTS,
+    emit: (evento, data) => {
+        if (evento === 'ai:speak') {
+            console.log('🔊 ai:speak -> tieneAudio:', Boolean(data && data.audioBase64), 'texto:', data?.texto);
+        }
+        io.emit(evento, data);
+    }
+});
+
+let aiVolume = 0.8; // 80% por defecto
 
 // 📁 LIBRERÍA DINÁMICA EN MEMORIA
 let dynamicLibrary = {
@@ -240,6 +270,11 @@ io.on('connection', (socket) => {
     // 1. Enviar la configuración actual al cliente recién conectado
     socket.emit('update-library', dynamicLibrary);
 
+    socket.emit('ai:status', {
+        activo: aiCola.getEstado().activo,
+        volume: aiVolume
+    });
+
     emitPixelState();
 
     socket.on('pixel-adjust', (data = {}) => {
@@ -348,6 +383,13 @@ io.on('connection', (socket) => {
 
             console.log(`🎁 REGALO RECIBIDO: "${data.giftName}" x${cantidad} por ${data.uniqueId}`);
 
+            //asistente ia
+            aiCola.encolarRegalo({
+                uniqueId: data.uniqueId,
+                nickname: data.nickname,
+                esGrande: (data.diamondCount || 0) >= 100 || cantidad >= 5
+            });
+
             if (data.giftName && Object.prototype.hasOwnProperty.call(pixelState.rules, data.giftName)) {
                 const totalDelta = Number(pixelState.rules[data.giftName]) * cantidad;
                 console.log(`🟦 Pixelado por "${data.giftName}" x${cantidad}: ${totalDelta > 0 ? '+' : ''}${totalDelta}%`);
@@ -381,6 +423,19 @@ io.on('connection', (socket) => {
 
         tiktokConn.on('chat', (data) => {
             console.log(`💬 Chat de ${data.uniqueId}: ${data.comment}`);
+            aiCola.encolarChat({
+                uniqueId: data.uniqueId,
+                nickname: data.nickname,
+                comment: data.comment,
+                isFollower: Boolean(data.isFollower)
+            });
+        });
+
+        tiktokConn.on('follow', (data) => {
+            aiCola.encolarFollow({
+                uniqueId: data.uniqueId,
+                nickname: data.nickname
+            });
         });
 
         tiktokConn.on('error', (err) => {
@@ -447,6 +502,46 @@ io.on('connection', (socket) => {
 
         console.log("🛑 Orden recibida: Deteniendo y limpiando cola de alertas.");
         io.emit('force-stop-alerts');
+    });
+
+    socket.on('ai-toggle', (data = {}) => {
+        if (!validarToken(data.token)) return;
+        const nuevoEstado = Boolean(data.activo);
+        aiCola.setActivo(nuevoEstado);
+        io.emit('ai:status', { activo: nuevoEstado, volume: aiVolume });
+    });
+
+    socket.on('ai-volume', (data = {}) => {
+        if (!validarToken(data.token)) return;
+        const vol = Number(data.volume);
+        if (!Number.isFinite(vol)) return;
+        aiVolume = clamp(vol, 0, 1);
+        io.emit('ai:volume', { volume: aiVolume });
+    });
+
+    socket.on('test-ai', (data = {}) => {
+        if (!validarToken(data.token)) return;
+        console.log('🧪 test-ai recibido:', data.tipo, 'activo:', aiCola.getEstado().activo);
+        const tipo = data.tipo || 'chat';
+        if (tipo === 'gift') {
+            aiCola.encolarRegalo({
+                uniqueId: data.uniqueId || 'test_user',
+                nickname: data.nickname || 'CarlosTest',
+                esGrande: Boolean(data.esGrande)
+            });
+        } else if (tipo === 'follow') {
+            aiCola.encolarFollow({
+                uniqueId: data.uniqueId || 'test_follow',
+                nickname: data.nickname || 'ReclutaUno'
+            });
+        } else {
+            aiCola.encolarChat({
+                uniqueId: data.uniqueId || 'test_follower',
+                nickname: data.nickname || 'SeguidorTest',
+                comment: data.comment || 'qué estrategia recomiendas hoy',
+                isFollower: true
+            });
+        }
     });
 });
 
