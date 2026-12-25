@@ -18,9 +18,9 @@ GROQ_MODELO = openai/gpt-oss-120b
 # es-US-PalomaNeural (mujer, Latinoamérica) es-US-AlonsoNeural (hombre, Latinoamérica)
 # es-ES-XimenaNeural (mujer, España)        es-ES-AlvaroNeural (hombre, España)
 # Velocidad: -15% más lento ... +10% más rápido.  Tono: -10Hz más grave ... +10Hz más agudo.
-VOZ = es-MX-JorgeNeural
-VELOCIDAD = +5%
-TONO = -2Hz
+VOZ = es-BO-MarceloNeural
+VELOCIDAD = +2%
+TONO = +0Hz
 
 # ---- Qué responde el personaje ----
 # Regalos: agradece por nombre sin decir el nombre del regalo.

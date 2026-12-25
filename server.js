@@ -3,7 +3,24 @@ const http = require('http');
 const path = require('path');
 const fs = require('fs');
 const { Server } = require('socket.io');
-const { WebcastPushConnection } = require('tiktok-live-connector');
+
+let WebcastPushConnection = null;
+let tiktokConnectorError = null;
+
+const tiktokConnectorReady = import('tiktok-live-connector/legacy')
+    .then(({ WebcastPushConnection: LegacyConnection }) => {
+        if (typeof LegacyConnection !== 'function') {
+            throw new Error('WebcastPushConnection no disponible');
+        }
+
+        WebcastPushConnection = LegacyConnection;
+
+        console.log('✅ TikTok Legacy Connector cargado correctamente.');
+    })
+    .catch(err => {
+        tiktokConnectorError = err;
+        console.error('[TikTok] Error cargando el conector:', err);
+    });
 
 const app = express();
 const server = http.createServer(app);
@@ -76,6 +93,10 @@ const { crearTTS } = require('./services/ai/tts');
 const { crearColaAI } = require('./services/ai/queue');
 
 const aiConfig = cargarConfig();
+console.log(
+    '[AI] Agradecer follows:',
+    aiConfig.agradecerFollows ? 'ACTIVADO' : 'DESACTIVADO'
+);
 const aiFiltro = crearFiltro(aiConfig);
 const aiLLM = crearLLM(aiConfig, aiFiltro);
 const aiTTS = crearTTS(aiConfig);
@@ -264,6 +285,15 @@ let tiktokConn;
 const tiktokMsgIds = new Set();
 const MAX_TIKTOK_MSG_IDS = 200;
 
+// Control de eventos de follows procesados.
+const tiktokFollowMsgIds = new Set();
+const MAX_TIKTOK_FOLLOW_IDS = 200;
+
+// Evitar procesar dos veces el mismo combo de regalos.
+const tiktokGiftCombos = new Map();
+
+const GIFT_COMBO_TTL_MS = 5 * 60 * 1000;
+
 io.on('connection', (socket) => {
     console.log('✅ Cliente conectado al socket:', socket.id);
 
@@ -335,120 +365,410 @@ io.on('connection', (socket) => {
         }
     });
 
-    socket.on('set-tiktok-user', (data) => {
-        const username = typeof data === 'object' ? data.username : data;
-        const token = typeof data === 'object' ? data.token : null;
+    socket.on('set-tiktok-user', async (data) => {
 
+        const username = typeof data === 'object' && data !== null
+            ? data.username
+            : data;
+
+        const token = typeof data === 'object' && data !== null
+            ? data.token
+            : null;
+
+        // 1. VALIDAR AUTORIZACIÓN
         if (!validarToken(token)) {
-            return socket.emit('status', { msg: '⛔ Acceso denegado: Token inválido', color: 'red' });
+            return socket.emit('status', {
+                msg: '⛔ Acceso denegado: Token inválido',
+                color: 'red'
+            });
         }
 
-        console.log(`🔍 Intentando conectar a TikTok: ${username}`);
-        
+        // 2. ESPERAR LA CARGA DEL CONECTOR LEGACY
+        await tiktokConnectorReady;
+
+        if (tiktokConnectorError || !WebcastPushConnection) {
+            return socket.emit('status', {
+                msg: 'Error al cargar la conexión de TikTok.',
+                color: 'red'
+            });
+        }
+
+        const usernameLimpio = String(username || '')
+            .replace(/^@/, '')
+            .trim();
+
+        if (!usernameLimpio) {
+            return socket.emit('status', {
+                msg: 'Introduce un usuario de TikTok válido.',
+                color: 'red'
+            });
+        }
+
+        console.log(`🔍 Intentando conectar a TikTok: ${usernameLimpio}`);
+
+        // 3. DESCONECTAR SESIÓN ANTERIOR
         if (tiktokConn) {
-            tiktokConn.removeAllListeners();
-            try { tiktokConn.disconnect(); } catch (e) {}
+            const conexionAnterior = tiktokConn;
             tiktokConn = null;
+
+            try {
+                conexionAnterior.removeAllListeners();
+                conexionAnterior.disconnect();
+            } catch (err) {
+                console.warn(
+                    '[TikTok] Error desconectando sesión anterior:',
+                    err.message
+                );
+            }
         }
 
-        tiktokConn = new WebcastPushConnection(username, {
-            signApiKey: process.env.EULERSTREAM_API_KEY
-        });
-        
-        tiktokConn.on('gift', (data) => {
-            // 1. Manejo de Rachas (Combos de regalos)
-            // Si el regalo es de racha (giftType === 1) y aún no termina (repeatEnd es false),
-            // ignoramos el conteo intermedio para procesar solo el total final.
-            if (data.giftType === 1 && !data.repeatEnd) {
+        // 4. CREAR CLIENTE LEGACY
+        const opcionesTikTok = {
+            processInitialData: false,
+            enableExtendedGiftInfo: true
+        };
+
+        if (process.env.EULERSTREAM_API_KEY) {
+            opcionesTikTok.signApiKey = process.env.EULERSTREAM_API_KEY;
+        }
+
+        const conexion = new WebcastPushConnection(
+            usernameLimpio,
+            opcionesTikTok
+        );
+
+        tiktokConn = conexion;
+
+        // 5. EVENTO DE REGALOS
+        conexion.on('gift', (data = {}) => {
+
+            // 1. Normalizar los campos del regalo.
+            const giftType = Number(
+                data.giftType ??
+                data.gift_type ??
+                data.gift?.type ??
+                data.extendedGiftInfo?.type
+            );
+
+            const repeatEndRaw =
+                data.repeatEnd ??
+                data.repeat_end ??
+                data.gift?.repeat_end;
+
+            const repeatEnd =
+                repeatEndRaw === true ||
+                Number(repeatEndRaw) === 1;
+
+            // 2. Ignorar las actualizaciones intermedias de combos.
+            if (giftType === 1 && !repeatEnd) {
+                console.log(
+                    `[TikTok] Combo en progreso: ${data.uniqueId} - ${data.giftName} x${data.repeatCount}`
+                );
                 return;
             }
 
-            // 2. Determinar la cantidad enviada
-            const cantidad = data.repeatCount || 1;
+            // 3. Obtener la cantidad final.
+            const cantidad = Math.max(
+                1,
+                Number(
+                    data.repeatCount ??
+                    data.repeat_count ??
+                    data.gift?.repeat_count
+                ) || 1
+            );
 
-            // 3. Generar ID único para evitar duplicados por mala red de TikTok
-            const uniqueEventId = data.msgId || `${data.userId}_${data.giftId}_${data.timestamp || Date.now()}`;
+            const uniqueId = String(
+                data.uniqueId || data.userId || 'usuario'
+            );
 
+            const giftId = String(
+                data.giftId ??
+                data.gift_id ??
+                data.extendedGiftInfo?.id ??
+                data.pieces?.find(
+                    piece => piece?.giftValue?.giftId != null
+                )?.giftValue?.giftId ??
+                'gift'
+            );
+
+            const giftName = String(
+                data.giftName ||
+                data.extendedGiftInfo?.name ||
+                data.pieces?.find(
+                    piece => piece?.giftValue?.nameRef?.defaultPattern
+                )?.giftValue?.nameRef?.defaultPattern ||
+                ''
+            ).trim();
+
+            const diamondCount = Number(
+                data.diamondCount ??
+                data.diamond_count ??
+                data.extendedGiftInfo?.diamond_count ??
+                0
+            ) || 0;
+
+            // 4. Limpiar identificadores de combos expirados.
+            const ahora = Date.now();
+
+            for (const [key, expiry] of tiktokGiftCombos.entries()) {
+                if (expiry <= ahora) {
+                    tiktokGiftCombos.delete(key);
+                }
+            }
+
+            // 5. Identificar el combo completo.
+            const groupId = String(
+                data.groupId ??
+                data.group_id ??
+                ''
+            );
+
+            const comboKey = (
+                giftType === 1 && groupId
+            )
+                ? `${uniqueId}:${giftId}:${groupId}`
+                : null;
+
+            // 6. Impedir que un combo final se procese dos veces.
+            if (comboKey && tiktokGiftCombos.has(comboKey)) {
+                console.warn('[TikTok] Combo duplicado ignorado:', comboKey);
+                return;
+            }
+
+            if (comboKey) {
+                tiktokGiftCombos.set(
+                    comboKey,
+                    ahora + GIFT_COMBO_TTL_MS
+                );
+            }
+
+            const uniqueEventId = String(
+                data.msgId ||
+                `${data.userId || uniqueId}_${giftId}_${data.timestamp || data.createTime || Date.now()}`
+            );
+
+            // Evitar regalos duplicados.
             if (tiktokMsgIds.has(uniqueEventId)) {
-                console.warn(`⚠️ Evento de regalo duplicado ignorado [ID: ${uniqueEventId}]`);
+                console.warn(
+                    `⚠️ Evento de regalo duplicado ignorado [ID: ${uniqueEventId}]`
+                );
                 return;
             }
 
-            // Guardar en el conjunto de IDs procesados
             tiktokMsgIds.add(uniqueEventId);
+
             if (tiktokMsgIds.size > MAX_TIKTOK_MSG_IDS) {
                 const primerId = tiktokMsgIds.values().next().value;
                 tiktokMsgIds.delete(primerId);
             }
 
-            console.log(`🎁 REGALO RECIBIDO: "${data.giftName}" x${cantidad} por ${data.uniqueId}`);
+            console.log(
+                `🎁 REGALO RECIBIDO: "${giftName}" [ID: ${giftId}] x${cantidad} por ${uniqueId} (${diamondCount} diamantes c/u)`
+            );
 
-            //asistente ia
+            // Enviar regalo al asistente IA.
             aiCola.encolarRegalo({
-                uniqueId: data.uniqueId,
-                nickname: data.nickname,
-                esGrande: (data.diamondCount || 0) >= 100 || cantidad >= 5
+                uniqueId,
+                nickname: data.nickname || uniqueId,
+                esGrande:
+                    diamondCount >= 100 ||
+                    cantidad >= 5
             });
 
-            if (data.giftName && Object.prototype.hasOwnProperty.call(pixelState.rules, data.giftName)) {
-                const totalDelta = Number(pixelState.rules[data.giftName]) * cantidad;
-                console.log(`🟦 Pixelado por "${data.giftName}" x${cantidad}: ${totalDelta > 0 ? '+' : ''}${totalDelta}%`);
+            // Actualizar pixelado.
+            const pixelRuleKey =
+                Object.prototype.hasOwnProperty.call(pixelState.rules, giftId)
+                    ? giftId
+                    : giftName;
+
+            if (
+                pixelRuleKey &&
+                Object.prototype.hasOwnProperty.call(pixelState.rules, pixelRuleKey)
+            ) {
+                const totalDelta =
+                    Number(pixelState.rules[pixelRuleKey]) * cantidad;
+
+                console.log(
+                    `🟦 Pixelado por "${giftName}" [ID: ${giftId}] x${cantidad}: ${totalDelta > 0 ? '+' : ''}${totalDelta}%`
+                );
+
                 applyPixelDelta(totalDelta);
             }
 
-            // 4. Disparar alertas asociadas a todas las tarjetas que tengan este regalo
+            // Disparar alertas asociadas al regalo.
             Object.keys(dynamicLibrary).forEach(alertId => {
                 const config = dynamicLibrary[alertId];
-                if (config.giftName === data.giftName) {
 
-                    // 🛑 VALIDACIÓN: Si la alerta está desactivada (activo: false), la ignoramos
-                    if (config.activo === false) {
-                        console.log(`⚠️ Alerta "${alertId}" (${config.giftName}) omitida porque está desactivada.`);
-                        return;
-                    }
-                    
-                    // Emitir la alerta 'cantidad' veces a la cola de OBS
-                    for (let i = 0; i < cantidad; i++) {
-                        io.emit('show-alert', { 
-                            gift: data.giftName,
-                            alertId: alertId,
-                            msgId: `${uniqueEventId}_${alertId}_${i}`,
-                            config: config
-                        });
-                    }
+                const configGiftId = config.giftId == null
+                    ? ''
+                    : String(config.giftId).trim();
 
+                const coincideRegalo = configGiftId
+                    ? configGiftId === giftId
+                    : config.giftName === giftName;
+
+                if (!coincideRegalo) return;
+
+                if (config.activo === false) {
+                    console.log(
+                        `⚠️ Alerta "${alertId}" omitida porque está desactivada.`
+                    );
+                    return;
+                }
+
+                for (let i = 0; i < cantidad; i++) {
+                    io.emit('show-alert', {
+                        gift: giftName,
+                        giftId,
+                        alertId,
+                        msgId: `${uniqueEventId}_${alertId}_${i}`,
+                        config
+                    });
                 }
             });
         });
 
-        tiktokConn.on('chat', (data) => {
-            console.log(`💬 Chat de ${data.uniqueId}: ${data.comment}`);
+        // 6. EVENTO DE CHAT
+        conexion.on('chat', (data = {}) => {
+
+            const uniqueId = data.uniqueId || '';
+            const nickname = data.nickname || uniqueId;
+
+            const comment = String(
+                data.comment ?? data.content ?? ''
+            ).trim();
+
+            if (!comment) return;
+
+            console.log(
+                `💬 Chat de ${uniqueId}: ${comment}`
+            );
+
+            // Buscar información de seguimiento disponible.
+            const followStatusRaw =
+                data.followStatus ??
+                data.followInfo?.followStatus ??
+                data.user?.followStatus ??
+                data.user?.followInfo?.followStatus;
+
+            const followStatus =
+                followStatusRaw === undefined ||
+                followStatusRaw === null
+                    ? null
+                    : Number(followStatusRaw);
+
+            const esSeguidor =
+                data.isFollower === true ||
+                followStatus === 1 ||
+                followStatus === 2;
+
             aiCola.encolarChat({
-                uniqueId: data.uniqueId,
-                nickname: data.nickname,
-                comment: data.comment,
-                isFollower: Boolean(data.isFollower)
+                uniqueId,
+                nickname,
+                comment,
+                isFollower: esSeguidor
             });
         });
 
-        tiktokConn.on('follow', (data) => {
+        // 7. DETECTAR NUEVOS SEGUIDORES MEDIANTE EVENTOS SOCIALES
+        conexion.on('social', (data = {}) => {
+
+            // En los registros observados, action = 1 corresponde a un follow.
+            const accion = String(data.action ?? '').trim();
+
+            // Ignorar acciones que no sean nuevos seguimientos.
+            if (accion !== '1') return;
+
+            // Identificar al usuario.
+            const uniqueId = String(
+                data.uniqueId ||
+                data.user?.uniqueId ||
+                data.user?.displayId ||
+                data.user?.id ||
+                ''
+            ).trim();
+
+            const nickname = String(
+                data.nickname ||
+                data.user?.nickname ||
+                data.user?.nickName ||
+                uniqueId
+            ).trim();
+
+            if (!uniqueId) {
+                console.warn('[TikTok] Follow recibido sin identificador de usuario.');
+                return;
+            }
+
+            // Identificar el mensaje para impedir duplicados.
+            const msgId = data.msgId || data.common?.msgId;
+
+            if (msgId !== undefined && msgId !== null) {
+                const followId = String(msgId);
+
+                if (tiktokFollowMsgIds.has(followId)) {
+                    return;
+                }
+
+                tiktokFollowMsgIds.add(followId);
+
+                if (tiktokFollowMsgIds.size > MAX_TIKTOK_FOLLOW_IDS) {
+                    const primerId = tiktokFollowMsgIds.values().next().value;
+                    tiktokFollowMsgIds.delete(primerId);
+                }
+            }
+
+            console.log(`⭐ NUEVO FOLLOW: ${nickname} (@${uniqueId})`);
+
+            // Enviar el nuevo seguimiento a la cola de Dante.
             aiCola.encolarFollow({
-                uniqueId: data.uniqueId,
-                nickname: data.nickname
+                uniqueId,
+                nickname
             });
         });
 
-        tiktokConn.on('error', (err) => {
-            console.error("⚠️ Error en TikTok Conn:", err);
+        // 8. CAPTURAR ERRORES
+        conexion.on('error', (err) => {
+            const mensaje =
+                err?.exception?.message ||
+                err?.message ||
+                String(err);
+
+            const contexto = err?.info
+                ? `${err.info}: `
+                : '';
+
+            console.warn(`[TikTok] ${contexto}${mensaje}`);
         });
 
-        tiktokConn.connect().then(state => {
-            console.log(`✅ Conectado al Live de ${username}`);
-            socket.emit('status', { msg: `Conectado a ${username}`, color: 'green' });
-        }).catch(err => {
-            console.error("❌ Error de conexión:", err);
-            socket.emit('status', { msg: `Error: ${err.message}`, color: 'red' });
-        });
+        // 9. ESTABLECER CONEXIÓN
+        try {
+            await conexion.connect();
+
+            if (tiktokConn !== conexion) return;
+
+            console.log(
+                `✅ Conectado al Live de ${usernameLimpio}`
+            );
+
+            socket.emit('status', {
+                msg: `Conectado a ${usernameLimpio}`,
+                color: 'green'
+            });
+
+        } catch (err) {
+
+            if (tiktokConn === conexion) {
+                tiktokConn = null;
+            }
+
+            console.error('❌ Error de conexión:', err);
+
+            socket.emit('status', {
+                msg: `Error: ${err.message}`,
+                color: 'red'
+            });
+        }
     });
 
     socket.on('test-alert', (data) => {
