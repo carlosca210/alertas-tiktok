@@ -596,6 +596,14 @@ io.on('connection', (socket) => {
             }
 
             // Disparar alertas asociadas al regalo.
+            const normalizarNombreRegalo = (nombre) =>
+                String(nombre ?? '')
+                    .normalize('NFKC')
+                    .replace(/[’‘`´]/g, "'")
+                    .replace(/\s+/g, ' ')
+                    .trim()
+                    .toLowerCase();
+
             Object.keys(dynamicLibrary).forEach(alertId => {
                 const config = dynamicLibrary[alertId];
 
@@ -605,7 +613,8 @@ io.on('connection', (socket) => {
 
                 const coincideRegalo = configGiftId
                     ? configGiftId === giftId
-                    : config.giftName === giftName;
+                    : normalizarNombreRegalo(config.giftName) ===
+                    normalizarNombreRegalo(giftName);
 
                 if (!coincideRegalo) return;
 
